@@ -28,9 +28,7 @@ enum ArtworkThemeColor {
         let weight: CGFloat
     }
 
-    private static let context = CIContext(options: [
-        .workingColorSpace: NSNull()
-    ])
+    private static let renderer = ArtworkThemeColorRenderer()
     private static let cache = ArtworkThemeColorCache()
 
     static func extract(from url: URL) -> Components? {
@@ -52,14 +50,10 @@ enum ArtworkThemeColor {
             .transformed(by: CGAffineTransform(scaleX: scale, y: scale))
             .cropped(to: CGRect(x: 0, y: 0, width: sampleSize, height: sampleSize))
 
-        var pixels = [UInt8](repeating: 0, count: sampleSize * sampleSize * 4)
-        context.render(
-            sampledImage,
-            toBitmap: &pixels,
-            rowBytes: sampleSize * 4,
-            bounds: CGRect(x: 0, y: 0, width: sampleSize, height: sampleSize),
-            format: .RGBA8,
-            colorSpace: CGColorSpaceCreateDeviceRGB()
+        let pixels = renderer.rgba8Pixels(
+            for: sampledImage,
+            width: sampleSize,
+            height: sampleSize
         )
 
         let bucketCount = 30
@@ -433,6 +427,30 @@ enum ArtworkThemeColor {
         let isHighLuminanceHue = hue >= 0.11 && hue <= 0.43
         let upperBound: CGFloat = isHighLuminanceHue ? 0.66 : 0.73
         return min(max(sourceBrightness, 0.58), upperBound)
+    }
+}
+
+private final class ArtworkThemeColorRenderer: @unchecked Sendable {
+    private let lock = NSLock()
+    private let context = CIContext(options: [
+        .workingColorSpace: NSNull()
+    ])
+
+    func rgba8Pixels(for image: CIImage, width: Int, height: Int) -> [UInt8] {
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+
+        lock.lock()
+        defer { lock.unlock() }
+        context.render(
+            image,
+            toBitmap: &pixels,
+            rowBytes: width * 4,
+            bounds: CGRect(x: 0, y: 0, width: width, height: height),
+            format: .RGBA8,
+            colorSpace: CGColorSpaceCreateDeviceRGB()
+        )
+
+        return pixels
     }
 }
 
