@@ -1,0 +1,8 @@
+.build/
+.swiftpm/
+dist/
+outputs/
+work/
+.codex/
+.DS_Store
+**/.DS_Store

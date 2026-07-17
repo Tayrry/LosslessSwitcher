@@ -1,0 +1,3 @@
+"CFBundleDisplayName" = "无损切换器";
+"CFBundleName" = "无损切换器";
+"NSAppleEventsUsageDescription" = "无损切换器需要读取并控制当前 Apple Music 曲目，用于匹配输出采样率和提供播放控制。";

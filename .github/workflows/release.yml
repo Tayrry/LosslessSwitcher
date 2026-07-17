@@ -1,0 +1,32 @@
+name: Beta Release
+
+on:
+  push:
+    tags:
+      - "v*-beta.*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build and package
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: ./script/package_release.sh
+
+      - name: Create prerelease
+        uses: softprops/action-gh-release@v2
+        with:
+          prerelease: true
+          generate_release_notes: true
+          body_path: CHANGELOG.md
+          files: |
+            outputs/*.dmg
+            outputs/*.sha256
