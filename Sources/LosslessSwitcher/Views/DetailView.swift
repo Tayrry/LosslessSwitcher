@@ -17,6 +17,29 @@ private let nowPlayingContentHeight = regularArtworkSize
 private let nowPlayingPanelHeight = nowPlayingContentHeight + nowPlayingPanelPadding * 2
 private let contentChangeAnimation = Animation.easeInOut(duration: 0.22)
 private let outputLayoutAnimation = Animation.easeInOut(duration: 0.26)
+private let outputSummaryLayoutAnimation = Animation.timingCurve(
+    0.22,
+    0.72,
+    0.22,
+    1.00,
+    duration: 0.38
+)
+private let panelDividerLayoutAnimation = Animation.easeInOut(duration: 0.14)
+private let panelDividerAppearanceDelay = Duration.milliseconds(180)
+private let automaticSwitchLeftwardLayoutAnimation = Animation.timingCurve(
+    0.20,
+    0.80,
+    0.20,
+    1.00,
+    duration: 0.21
+)
+private let automaticSwitchRightwardLayoutAnimation = Animation.timingCurve(
+    0.18,
+    0.72,
+    0.20,
+    1.00,
+    duration: 0.30
+)
 private let controlStateAnimation = Animation.easeOut(duration: 0.14)
 private let sectionTitleFont = Font.system(size: 16, weight: .semibold)
 private let fieldLabelFont = Font.system(size: 12, weight: .semibold)
@@ -76,17 +99,29 @@ private func readableAccentColor(_ color: NSColor) -> Color {
 
 private struct OutputSummarySlideModifier: ViewModifier {
     let direction: CGFloat
-    @State private var isVisible = false
+    let animatesAppearance: Bool
+    @State private var isVisible: Bool
+
+    init(direction: CGFloat, animatesAppearance: Bool) {
+        self.direction = direction
+        self.animatesAppearance = animatesAppearance
+        _isVisible = State(initialValue: !animatesAppearance)
+    }
 
     func body(content: Content) -> some View {
         content
             .opacity(isVisible ? 1 : 0)
-            .offset(x: isVisible ? 0 : direction * 36)
+            .offset(x: isVisible ? 0 : direction * 24)
             .onAppear {
+                guard animatesAppearance else {
+                    isVisible = true
+                    return
+                }
+
                 isVisible = false
                 Task { @MainActor in
                     await Task.yield()
-                    withAnimation(outputLayoutAnimation) {
+                    withAnimation(outputSummaryLayoutAnimation) {
                         isVisible = true
                     }
                 }
@@ -95,8 +130,34 @@ private struct OutputSummarySlideModifier: ViewModifier {
 }
 
 private extension View {
-    func outputSummarySlide(direction: CGFloat) -> some View {
-        modifier(OutputSummarySlideModifier(direction: direction))
+    func outputSummarySlide(
+        direction: CGFloat,
+        animatesAppearance: Bool
+    ) -> some View {
+        modifier(
+            OutputSummarySlideModifier(
+                direction: direction,
+                animatesAppearance: animatesAppearance
+            )
+        )
+    }
+}
+
+private let automaticSwitchButtonCoordinateSpace = "automatic-switch-button"
+
+private struct AutomaticSwitchButtonPlacement: Equatable {
+    let frame: CGRect
+    let usesCompactLayout: Bool
+}
+
+private struct AutomaticSwitchButtonPlacementKey: PreferenceKey {
+    static var defaultValue: AutomaticSwitchButtonPlacement? { nil }
+
+    static func reduce(
+        value: inout AutomaticSwitchButtonPlacement?,
+        nextValue: () -> AutomaticSwitchButtonPlacement?
+    ) {
+        value = nextValue() ?? value
     }
 }
 
@@ -104,6 +165,9 @@ struct DetailView: View {
     @ObservedObject var store: SwitcherStore
     @Namespace private var outputSummaryNamespace
     @Namespace private var sampleRatesNamespace
+    @State private var hasCompletedInitialPresentation = false
+    @State private var automaticSwitchButtonPosition: CGPoint?
+    @State private var automaticSwitchButtonUsesCompactLayout: Bool?
 
     var body: some View {
         GeometryReader { geometry in
@@ -124,6 +188,7 @@ struct DetailView: View {
                     content(
                         usesCompactLayout: true,
                         fillsAvailableRateHeight: false,
+                        animatesOutputSummaryAppearance: hasCompletedInitialPresentation,
                         outputSummaryNamespace: outputSummaryNamespace,
                         sampleRatesNamespace: sampleRatesNamespace
                     )
@@ -139,6 +204,7 @@ struct DetailView: View {
                     content(
                         usesCompactLayout: false,
                         fillsAvailableRateHeight: true,
+                        animatesOutputSummaryAppearance: hasCompletedInitialPresentation,
                         outputSummaryNamespace: outputSummaryNamespace,
                         sampleRatesNamespace: sampleRatesNamespace
                     )
@@ -152,17 +218,71 @@ struct DetailView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 }
             }
+            .coordinateSpace(name: automaticSwitchButtonCoordinateSpace)
+            .onPreferenceChange(AutomaticSwitchButtonPlacementKey.self) { placement in
+                guard let placement,
+                      placement.frame.width > 0,
+                      placement.frame.height > 0 else {
+                    return
+                }
+
+                let targetPosition = CGPoint(
+                    x: placement.frame.midX,
+                    y: placement.frame.midY
+                )
+
+                if let previousLayout = automaticSwitchButtonUsesCompactLayout,
+                   previousLayout != placement.usesCompactLayout {
+                    automaticSwitchButtonUsesCompactLayout = placement.usesCompactLayout
+                    let movesRight = targetPosition.x > (
+                        automaticSwitchButtonPosition?.x ?? targetPosition.x
+                    )
+                    let animation = movesRight
+                        ? automaticSwitchRightwardLayoutAnimation
+                        : automaticSwitchLeftwardLayoutAnimation
+                    withAnimation(animation) {
+                        automaticSwitchButtonPosition = targetPosition
+                    }
+                } else {
+                    var transaction = Transaction()
+                    transaction.disablesAnimations = true
+                    withTransaction(transaction) {
+                        automaticSwitchButtonUsesCompactLayout = placement.usesCompactLayout
+                        automaticSwitchButtonPosition = targetPosition
+                    }
+                }
+            }
+            .overlay(alignment: .topLeading) {
+                if let automaticSwitchButtonPosition {
+                    AutomaticSwitchButton(
+                        isEnabled: store.automaticSwitchingEnabled,
+                        themeColor: Color(nsColor: store.themeColor)
+                    ) {
+                        store.automaticSwitchingEnabled.toggle()
+                    }
+                    .position(automaticSwitchButtonPosition)
+                }
+            }
             .foregroundStyle(primaryContentText)
             .environment(\.usesLightGlass, store.usesLightGlass)
             .animation(controlStateAnimation, value: store.automaticSwitchingEnabled)
         }
         .preferredColorScheme(.dark)
+        .task {
+            guard !hasCompletedInitialPresentation else {
+                return
+            }
+
+            await Task.yield()
+            hasCompletedInitialPresentation = true
+        }
     }
 
     @ViewBuilder
     private func content(
         usesCompactLayout: Bool,
         fillsAvailableRateHeight: Bool,
+        animatesOutputSummaryAppearance: Bool,
         outputSummaryNamespace: Namespace.ID,
         sampleRatesNamespace: Namespace.ID
     ) -> some View {
@@ -171,11 +291,13 @@ struct DetailView: View {
             NowPlayingPanel(
                 store: store,
                 usesCompactLayout: usesCompactLayout,
+                animatesOutputSummaryAppearance: animatesOutputSummaryAppearance,
                 outputSummaryNamespace: outputSummaryNamespace
             )
             if usesCompactLayout {
                 CompactOutputRatesPanel(
                     store: store,
+                    animatesOutputSummaryAppearance: animatesOutputSummaryAppearance,
                     outputSummaryNamespace: outputSummaryNamespace,
                     sampleRatesNamespace: sampleRatesNamespace
                 )
@@ -312,8 +434,8 @@ private struct HeaderPanel: View {
 private struct NowPlayingPanel: View {
     @ObservedObject var store: SwitcherStore
     let usesCompactLayout: Bool
+    let animatesOutputSummaryAppearance: Bool
     let outputSummaryNamespace: Namespace.ID
-    @Namespace private var automaticSwitchNamespace
 
     private var track: MusicTrack {
         store.currentTrack
@@ -330,8 +452,7 @@ private struct NowPlayingPanel: View {
                     TrackSummary(
                         store: store,
                         minimumHeight: compactArtworkSize,
-                        usesCompactLayout: true,
-                        automaticSwitchNamespace: automaticSwitchNamespace
+                        usesCompactLayout: true
                     )
                         .frame(minWidth: 0, maxWidth: .infinity)
                         .layoutPriority(2)
@@ -344,13 +465,15 @@ private struct NowPlayingPanel: View {
 
                     TrackSummary(
                         store: store,
-                        usesCompactLayout: false,
-                        automaticSwitchNamespace: automaticSwitchNamespace
+                        usesCompactLayout: false
                     )
                         .frame(minWidth: 0, maxWidth: .infinity)
                         .layoutPriority(2)
 
-                    PanelDivider(axis: .vertical, length: 190)
+                    LayoutTransitionPanelDivider(
+                        length: 190,
+                        animatesAppearance: animatesOutputSummaryAppearance
+                    )
 
                     OutputSummary(
                         store: store,
@@ -366,7 +489,10 @@ private struct NowPlayingPanel: View {
                         properties: .frame,
                         anchor: .topLeading
                     )
-                    .outputSummarySlide(direction: 1)
+                    .outputSummarySlide(
+                        direction: 1,
+                        animatesAppearance: animatesOutputSummaryAppearance
+                    )
                 }
             }
         }
@@ -387,6 +513,7 @@ private struct NowPlayingPanel: View {
 
 private struct CompactOutputRatesPanel: View {
     @ObservedObject var store: SwitcherStore
+    let animatesOutputSummaryAppearance: Bool
     let outputSummaryNamespace: Namespace.ID
     let sampleRatesNamespace: Namespace.ID
 
@@ -398,7 +525,10 @@ private struct CompactOutputRatesPanel: View {
             )
                 .frame(maxWidth: .infinity)
 
-            PanelDivider(axis: .vertical, length: 126)
+            LayoutTransitionPanelDivider(
+                length: 126,
+                animatesAppearance: animatesOutputSummaryAppearance
+            )
 
             ZStack(alignment: .leading) {
                 OutputSummary(
@@ -408,7 +538,10 @@ private struct CompactOutputRatesPanel: View {
                     minimumHeight: 126,
                     usesInlineSpecifications: true
                 )
-                .outputSummarySlide(direction: 1)
+                .outputSummarySlide(
+                    direction: 1,
+                    animatesAppearance: animatesOutputSummaryAppearance
+                )
             }
             .frame(width: 185, alignment: .leading)
             .clipped()
@@ -436,7 +569,6 @@ private struct TrackSummary: View {
     @ObservedObject var store: SwitcherStore
     var minimumHeight: CGFloat = regularArtworkSize
     let usesCompactLayout: Bool
-    let automaticSwitchNamespace: Namespace.ID
 
     private var track: MusicTrack {
         store.currentTrack
@@ -477,8 +609,7 @@ private struct TrackSummary: View {
             PlayerControlStrip(
                 store: store,
                 isPlaying: track.playbackState == .playing,
-                usesCompactLayout: usesCompactLayout,
-                automaticSwitchNamespace: automaticSwitchNamespace
+                usesCompactLayout: usesCompactLayout
             )
         }
         .frame(maxWidth: .infinity, minHeight: minimumHeight, alignment: .topLeading)
@@ -699,7 +830,6 @@ private struct ScrollingTrackTitle: View {
 private struct AutomaticSwitchButton: View {
     let isEnabled: Bool
     let themeColor: Color
-    let animationNamespace: Namespace.ID
     let action: () -> Void
     @State private var isHovering = false
 
@@ -717,12 +847,6 @@ private struct AutomaticSwitchButton: View {
         }
         .buttonStyle(UnifiedPressButtonStyle())
         .unifiedHoverEffect(isHovering: isHovering)
-        .matchedGeometryEffect(
-            id: "automatic-switch-button",
-            in: animationNamespace,
-            properties: .position,
-            anchor: .center
-        )
         .onHover { isHovering = $0 }
         .animation(controlStateAnimation, value: isEnabled)
         .help(isEnabled ? "按当前曲目重新同步输出采样率" : "开启自动切换")
@@ -1064,11 +1188,47 @@ private struct PanelDivider: View {
     }
 }
 
+private struct LayoutTransitionPanelDivider: View {
+    let length: CGFloat
+    let animatesAppearance: Bool
+
+    @State private var isVisible: Bool
+
+    init(length: CGFloat, animatesAppearance: Bool) {
+        self.length = length
+        self.animatesAppearance = animatesAppearance
+        _isVisible = State(initialValue: !animatesAppearance)
+    }
+
+    var body: some View {
+        PanelDivider(axis: .vertical, length: length)
+            .opacity(isVisible ? 1 : 0)
+            .transition(
+                .opacity.animation(panelDividerLayoutAnimation)
+            )
+            .task {
+                guard animatesAppearance else {
+                    isVisible = true
+                    return
+                }
+
+                isVisible = false
+                try? await Task.sleep(for: panelDividerAppearanceDelay)
+                guard !Task.isCancelled else {
+                    return
+                }
+
+                withAnimation(panelDividerLayoutAnimation) {
+                    isVisible = true
+                }
+            }
+    }
+}
+
 private struct PlayerControlStrip: View {
     @ObservedObject var store: SwitcherStore
     let isPlaying: Bool
     let usesCompactLayout: Bool
-    let automaticSwitchNamespace: Namespace.ID
 
     var body: some View {
         HStack(alignment: .center, spacing: 14) {
@@ -1083,21 +1243,24 @@ private struct PlayerControlStrip: View {
 
             Spacer(minLength: 14)
 
-            AutomaticSwitchButton(
-                isEnabled: store.automaticSwitchingEnabled,
-                themeColor: Color(nsColor: store.themeColor),
-                animationNamespace: automaticSwitchNamespace
-            ) {
-                store.automaticSwitchingEnabled.toggle()
-            }
-            .layoutPriority(3)
+            Color.clear
+                .frame(width: 76, height: standardControlHeight)
+                .background {
+                    GeometryReader { proxy in
+                        Color.clear.preference(
+                            key: AutomaticSwitchButtonPlacementKey.self,
+                            value: AutomaticSwitchButtonPlacement(
+                                frame: proxy.frame(
+                                    in: .named(automaticSwitchButtonCoordinateSpace)
+                                ),
+                                usesCompactLayout: usesCompactLayout
+                            )
+                        )
+                    }
+                }
+                .accessibilityHidden(true)
+                .layoutPriority(3)
         }
-        .animation(
-            usesCompactLayout
-                ? .easeOut(duration: 0.30)
-                : .easeInOut(duration: 0.42),
-            value: usesCompactLayout
-        )
     }
 }
 

@@ -150,6 +150,7 @@ final class SwitcherStore: ObservableObject {
 
     init(audioService: AudioDeviceServicing, musicService: MusicNowPlayingServicing) {
         let defaults = UserDefaults.standard
+        let initialDevice = try? audioService.defaultOutputDevice()
         automaticSwitchingEnabled = defaults.object(
             forKey: Self.automaticSwitchingEnabledDefaultsKey
         ) as? Bool ?? true
@@ -160,6 +161,7 @@ final class SwitcherStore: ObservableObject {
             forKey: Self.menuBarDisplayModeDefaultsKey
         )
         menuBarDisplayMode = MenuBarDisplayMode(rawValue: savedDisplayMode ?? "") ?? .icon
+        defaultDevice = initialDevice
         self.audioService = audioService
         self.musicService = musicService
         refresh()
